@@ -788,6 +788,23 @@ class ScraperModel(Observable):
     dubbed_anime_only: bool = Field(
         default=False, description="Only scrape dubbed anime content"
     )
+    require_original_audio: bool = Field(
+        default=False,
+        description=(
+            "Require the original language audio track to be present. "
+            "Rejects dubbed-only releases for non-English content (e.g. ensures "
+            "Japanese anime has Japanese audio). Dual-audio releases are accepted. "
+            "Has no effect on English-original content."
+        ),
+    )
+    require_english_subs: bool = Field(
+        default=False,
+        description=(
+            "Require embedded English subtitle tracks in the file. "
+            "Only applies to non-English original content. "
+            "Releases without embedded English subs will be skipped."
+        ),
+    )
     torrentio: TorrentioConfig = Field(
         default_factory=lambda: TorrentioConfig(), description="Torrentio configuration"
     )

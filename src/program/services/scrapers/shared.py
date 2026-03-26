@@ -254,6 +254,21 @@ def parse_results(
                     )
                     continue
 
+            if not manual and scraping_settings.require_original_audio:
+                # Reject dubbed-only releases when the original language is not English.
+                # Logic: if dubbed=True but the item's original language isn't in the
+                # detected language list, the release is likely English-dub-only.
+                # dubbed=False means the original audio is present (no dub detected).
+                # Dual-audio releases (dubbed=True + original lang in languages) are accepted.
+                orig_lang = item.language
+                if orig_lang and orig_lang != "en":
+                    if torrent.data.dubbed and orig_lang not in (torrent.data.languages or []):
+                        logger.trace(
+                            f"Skipping dubbed-only torrent missing original audio ({orig_lang}) "
+                            f"for {item.log_string}: {raw_title}"
+                        )
+                        continue
+
             torrents.add(torrent)
             processed_infohashes.add(infohash)
         except Exception as e:

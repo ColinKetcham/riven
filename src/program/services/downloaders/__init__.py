@@ -203,25 +203,56 @@ class Downloader(Runner[None, DownloaderBase]):
 
                 # If stream succeeded on any service, we're done
                 if download_success:
-                    # Add probed data if required
-                    if self.subtitles_enabled:
+                    # Run media analysis when needed for subtitles or to verify
+                    # original audio / English subtitle requirements.
+                    needs_check = (
+                        self._needs_original_audio_check(item)
+                        or self._needs_english_subs_check(item)
+                    )
+                    needs_analysis = self.subtitles_enabled or needs_check
+                    analysis_success = False
+
+                    if needs_analysis:
                         from program.services.media_analysis import (
                             media_analysis_service,
                         )
 
                         if media_analysis_service.should_submit(item):
-                            success = media_analysis_service.run(item)
+                            analysis_success = media_analysis_service.run(item)
 
-                            if success:
+                            if analysis_success:
                                 logger.debug(
                                     f"Media analysis completed for {item.log_string}"
                                 )
-                                break
                             else:
                                 logger.error(
                                     f"Failed to analyze media file for {item.log_string}"
                                 )
-                    else:
+
+                    # If either requirement is active and the probe succeeded,
+                    # reject this stream when a required track is absent.
+                    if needs_check and analysis_success:
+                        has_orig_audio, has_eng_subs = self._check_audio_and_subs(item)
+
+                        if not has_orig_audio or not has_eng_subs:
+                            missing = []
+                            if not has_orig_audio:
+                                missing.append(f"original audio ({item.language})")
+                            if not has_eng_subs:
+                                missing.append("English subtitles")
+                            logger.debug(
+                                f"Stream {stream.infohash} rejected — missing "
+                                f"{' and '.join(missing)} for {item.log_string}: "
+                                f"{stream.raw_title}"
+                            )
+                            item.blacklist_stream(stream)
+                            item.filesystem_entries.clear()
+                            download_success = False
+                            continue
+
+                    # Break when done — for the subtitles path preserve existing
+                    # behaviour: only break when analysis actually succeeded.
+                    if not self.subtitles_enabled or analysis_success:
                         break
 
                 # Only blacklist if stream genuinely failed on ALL available services
@@ -747,3 +778,65 @@ class Downloader(Runner[None, DownloaderBase]):
 
         logger.warning(f"Manual download: no files matched for {item.log_string}")
         return None
+
+    def _needs_original_audio_check(self, item: MediaItem) -> bool:
+        """True when we should verify original-language audio is in the file."""
+        if not settings_manager.settings.scraping.require_original_audio:
+            return False
+        orig_lang = item.language
+        return bool(orig_lang) and orig_lang != "en"
+
+    def _needs_english_subs_check(self, item: MediaItem) -> bool:
+        """True when we should verify embedded English subtitles are in the file."""
+        if not settings_manager.settings.scraping.require_english_subs:
+            return False
+        orig_lang = item.language
+        # Only meaningful for non-English content
+        return bool(orig_lang) and orig_lang != "en"
+
+    def _check_audio_and_subs(self, item: MediaItem) -> tuple[bool, bool]:
+        """
+        Check whether the probed file satisfies the original-audio and
+        English-subtitle requirements.
+
+        Returns:
+            (has_original_audio, has_english_subs) — each True if the
+            requirement is disabled, unverifiable, or satisfied.
+        """
+        from program.services.post_processing.subtitles.providers.opensubtitles import (
+            normalize_language_to_alpha3,
+        )
+
+        media_entry = item.media_entry
+        metadata = media_entry.media_metadata if media_entry else None
+
+        # --- original audio ---
+        has_original_audio = True
+        if self._needs_original_audio_check(item):
+            orig_lang = item.language
+            try:
+                orig_alpha3 = normalize_language_to_alpha3(orig_lang)
+                audio_langs = {
+                    normalize_language_to_alpha3(t.language)
+                    for t in (metadata.audio_tracks if metadata else [])
+                    if t.language
+                }
+                has_original_audio = orig_alpha3 in audio_langs
+            except Exception:
+                pass  # conversion failed — treat as satisfied
+
+        # --- English subtitles ---
+        has_english_subs = True
+        if self._needs_english_subs_check(item):
+            try:
+                eng_alpha3 = normalize_language_to_alpha3("en")
+                sub_langs = {
+                    normalize_language_to_alpha3(t.language)
+                    for t in (metadata.subtitle_tracks if metadata else [])
+                    if t.language
+                }
+                has_english_subs = eng_alpha3 in sub_langs
+            except Exception:
+                pass  # conversion failed — treat as satisfied
+
+        return has_original_audio, has_english_subs
