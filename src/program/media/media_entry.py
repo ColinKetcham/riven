@@ -106,12 +106,12 @@ class MediaEntry(FilesystemEntry):
         This is the single source of truth for path generation, used by both
         RivenVFS registration and Updater refresh logic.
 
-        Every item ALWAYS appears in the base /movies or /shows path.
-        Library profiles provide ADDITIONAL filtered views (e.g., /kids, /anime).
+        If an item matches one or more library profiles, it appears ONLY in those
+        profile paths (e.g., /anime/shows/...) and NOT in the base /shows path.
+        Items with no matching profiles fall back to the base /movies or /shows path.
 
         Returns:
-            List of VFS paths (e.g., ["/movies/Movie.mkv", "/kids/Movie.mkv"])
-            Always includes at least the base path.
+            List of VFS paths (e.g., ["/anime/shows/Show.mkv"] or ["/shows/Show.mkv"])
         """
         from program.services.filesystem.vfs.naming import generate_clean_path
         from program.settings import settings_manager
@@ -124,19 +124,16 @@ class MediaEntry(FilesystemEntry):
 
         # Generate clean path structure from original_filename
         # This gives us the canonical structure: /movies/Title (Year)/Title.mkv or /shows/...
-        # Pass cached media_metadata to avoid re-parsing
         canonical_path = generate_clean_path(
             item=item,
             original_filename=self.original_filename,
         )
 
-        # ALWAYS include the base path (/movies or /shows)
-        # This is non-configurable and ensures every item is accessible
-        all_paths = [canonical_path]
-
-        # Add additional paths from library profiles (optional filtered views)
+        # If the item matches library profiles, place it exclusively in those profile paths.
+        # This prevents items from appearing in both /shows and /anime/shows simultaneously.
         if self.library_profiles:
             profiles = settings_manager.settings.filesystem.library_profiles
+            all_paths = list[str]()
 
             for profile_key in self.library_profiles:
                 if profile_key not in profiles:
@@ -144,14 +141,16 @@ class MediaEntry(FilesystemEntry):
 
                 profile = profiles[profile_key]
 
-                # Always use full path structure with /movies or /shows
-                # This ensures consistent directory structure across all library profiles
-                # e.g., /kids/movies/Movie.mkv and /kids/shows/Show.mkv
+                # e.g., /anime/shows/Show.mkv or /kids/movies/Movie.mkv
                 profile_path = f"{profile.library_path}{canonical_path}"
 
                 all_paths.append(profile_path)
 
-        return all_paths
+            if all_paths:
+                return all_paths
+
+        # No profiles matched — fall back to base path (/movies or /shows)
+        return [canonical_path]
 
     @classmethod
     def create_virtual_entry(
