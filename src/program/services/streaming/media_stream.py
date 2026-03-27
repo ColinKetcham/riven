@@ -136,20 +136,33 @@ class MediaStream:
                 "Cache thrashing may occur with concurrent reads, causing poor performance."
             )
 
-        # Use proxy client if provider requires it.
-        # For non-proxy streams, use VFSAsyncClient — a trio-native httpx client
-        # without the sniffio/asyncio override. This ensures connections are
-        # opened and cleaned up within the same (trio) event loop, preventing
-        # the pool exhaustion bug where cancelled stream tasks leave connections
-        # permanently "active" because asyncio-opened sockets can't be closed
-        # from trio's cancel scopes.
+        # Each MediaStream gets its own httpx client (not the shared DI singletons).
+        #
+        # The shared AsyncClient uses a sniffio hack to force asyncio backend
+        # detection, but MediaStream always runs inside the trio VFS. When trio
+        # cancels a stream task, the cancel scope also cancels httpx's cleanup
+        # code (response.aclose()), preventing it from running and leaving
+        # connections permanently "active" in the pool until restart.
+        #
+        # Using a per-stream client (without the sniffio hack) means:
+        # 1. anyio uses trio natively for all I/O including cleanup
+        # 2. close() can call aclose() with shield=True to force-release all
+        #    connections even when the stream task didn't stop cleanly
+        # 3. pool exhaustion is impossible — each stream is isolated
         if (
             provider in PROXY_REQUIRED_PROVIDERS
             and settings_manager.settings.downloaders.proxy_url
         ):
             self.async_client = di[ProxyClient]
         else:
-            self.async_client = di[VFSAsyncClient]
+            self.async_client = httpx.AsyncClient(
+                http2=True,
+                follow_redirects=True,
+                limits=httpx.Limits(
+                    max_keepalive_connections=2,
+                    max_connections=5,
+                ),
+            )
 
     def __repr__(self) -> str:
         return (
@@ -579,6 +592,12 @@ class MediaStream:
                     f"in {self.session_statistics.total_session_connections} connections."
                 ),
             )
+
+        # Force-close all connections on this stream's dedicated client.
+        # shield=True prevents trio's cancel scope from interrupting aclose(),
+        # which would otherwise leave connections permanently "active" in the pool.
+        with trio.CancelScope(shield=True):
+            await self.async_client.aclose()
 
     async def scan(self, read_position: int, size: int) -> bytes:
         """Fetch a one-off range of data for scanning purposes."""
