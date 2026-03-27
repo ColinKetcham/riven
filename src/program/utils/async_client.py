@@ -10,6 +10,29 @@ from program.settings import settings_manager
 USE_CLIENT_DEFAULT = UseClientDefault()
 
 
+class VFSAsyncClient(httpx.AsyncClient):
+    """
+    Async HTTP client for use in the VFS (trio) context.
+
+    Does NOT override send() — anyio detects trio natively, so connections
+    are opened and cleaned up consistently within trio's event loop.
+    This prevents the connection leak that occurs when the asyncio-hacked
+    AsyncClient is used from trio: cancel scopes can't properly close
+    asyncio-opened sockets, leaving connections permanently "active".
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            http2=True,
+            follow_redirects=True,
+            limits=httpx.Limits(
+                max_keepalive_connections=20,
+                max_connections=50,
+                keepalive_expiry=60,
+            ),
+        )
+
+
 class AsyncClient(httpx.AsyncClient):
     """
     Async HTTP client configured for asyncio.

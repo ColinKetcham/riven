@@ -14,7 +14,7 @@ from ordered_set import OrderedSet
 
 from program.settings import settings_manager
 from program.utils import benchmark
-from program.utils.async_client import AsyncClient
+from program.utils.async_client import AsyncClient, VFSAsyncClient
 from program.utils.proxy_client import ProxyClient
 
 from .chunker import Chunk, ChunkCacheNotifier, ChunkRange, Chunker
@@ -136,14 +136,20 @@ class MediaStream:
                 "Cache thrashing may occur with concurrent reads, causing poor performance."
             )
 
-        # Use proxy client if provider requires it
+        # Use proxy client if provider requires it.
+        # For non-proxy streams, use VFSAsyncClient — a trio-native httpx client
+        # without the sniffio/asyncio override. This ensures connections are
+        # opened and cleaned up within the same (trio) event loop, preventing
+        # the pool exhaustion bug where cancelled stream tasks leave connections
+        # permanently "active" because asyncio-opened sockets can't be closed
+        # from trio's cancel scopes.
         if (
             provider in PROXY_REQUIRED_PROVIDERS
             and settings_manager.settings.downloaders.proxy_url
         ):
             self.async_client = di[ProxyClient]
         else:
-            self.async_client = di[AsyncClient]
+            self.async_client = di[VFSAsyncClient]
 
     def __repr__(self) -> str:
         return (

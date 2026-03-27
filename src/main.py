@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()  # import required here to support SETTINGS_FILENAME
 
 from program.utils.proxy_client import ProxyClient
-from program.utils.async_client import AsyncClient
+from program.utils.async_client import AsyncClient, VFSAsyncClient
 
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,6 +62,7 @@ args = handle_args()
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     di[AsyncClient] = AsyncClient()
+    di[VFSAsyncClient] = VFSAsyncClient()
 
     proxy_url = settings_manager.settings.downloaders.proxy_url
 
@@ -71,6 +72,7 @@ async def lifespan(_: FastAPI):
     yield
 
     await di[AsyncClient].aclose()
+    await di[VFSAsyncClient].aclose()
 
     if ProxyClient in di:
         await di[ProxyClient].aclose()
