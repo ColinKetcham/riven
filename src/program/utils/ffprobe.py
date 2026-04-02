@@ -110,6 +110,10 @@ class FFProbeResponse(BaseModel):
     class SubtitleStream(BaseStream, TagsMixin):
         codec_type: Literal["subtitle"]
 
+    class AttachmentStream(BaseStream):
+        """Embedded attachments (e.g. fonts in MKV files) — not relevant for analysis."""
+        codec_type: Literal["attachment"]
+
     class Format(BaseModel):
         filename: str
         format_name: str
@@ -117,7 +121,7 @@ class FFProbeResponse(BaseModel):
         size: int
         bit_rate: int
 
-    streams: list[VideoStream | AudioStream | SubtitleStream | DataStream]
+    streams: list[VideoStream | AudioStream | SubtitleStream | DataStream | AttachmentStream]
     format: Format
 
 
