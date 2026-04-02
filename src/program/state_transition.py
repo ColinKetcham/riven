@@ -1,10 +1,11 @@
+from datetime import datetime
 from typing import Any, Literal
 from kink import di
 from loguru import logger
 
 from program.media import MediaItem, States
 from program.types import ProcessedEvent, Service
-from program.media.item import Season, Show
+from program.media.item import Episode, Season, Show
 
 
 def process_event(
@@ -73,8 +74,11 @@ def process_event(
                 if processed_event.related_media_items:
                     items_to_submit += processed_event.related_media_items
         elif isinstance(existing_item, Season):
+            now = datetime.now()
             incomplete_episodes = [
-                e for e in existing_item.episodes if e.last_state != States.Completed
+                e for e in existing_item.episodes
+                if e.last_state != States.Completed
+                and (not e.aired_at or e.aired_at <= now)
             ]
 
             for episode in incomplete_episodes:
@@ -109,6 +113,13 @@ def process_event(
             # Keep the Season as a unit — the scraper finds both season packs
             # and individual episodes.  Decomposing to per-episode scraping
             # here would prevent season-pack matching.
+            if services.scraping.should_submit(existing_item):
+                items_to_submit = [existing_item]
+
+        elif isinstance(existing_item, Episode):
+            # Episodes reach here when emitted_by == services.scraping (e.g. decomposed
+            # from an Ongoing season after a failed season-pack scrape).  Allow individual
+            # episode scraping regardless of who emitted — should_submit still gates retries.
             if services.scraping.should_submit(existing_item):
                 items_to_submit = [existing_item]
 

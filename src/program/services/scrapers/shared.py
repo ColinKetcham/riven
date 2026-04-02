@@ -1,5 +1,6 @@
 """Shared functions for scrapers."""
 
+from datetime import datetime
 from loguru import logger
 from RTN import (
     RTN,
@@ -184,13 +185,19 @@ def parse_results(
                     )
                     continue
 
-                if not manual and torrent.data.episodes and not all(
-                    episode.number in torrent.data.episodes for episode in item.episodes
-                ):
-                    logger.trace(
-                        f"Skipping incorrect season torrent for not having all episodes {item.log_string}: {raw_title}"
-                    )
-                    continue
+                if not manual and torrent.data.episodes:
+                    now = datetime.now()
+                    aired_episodes = [
+                        e for e in item.episodes
+                        if not e.aired_at or e.aired_at <= now
+                    ]
+                    if aired_episodes and not all(
+                        episode.number in torrent.data.episodes for episode in aired_episodes
+                    ):
+                        logger.trace(
+                            f"Skipping incorrect season torrent for not having all aired episodes {item.log_string}: {raw_title}"
+                        )
+                        continue
 
             if isinstance(item, Episode) and not manual:
                 # Disregard torrents with incorrect episode number logic:
