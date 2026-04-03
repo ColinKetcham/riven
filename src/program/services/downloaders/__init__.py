@@ -211,6 +211,7 @@ class Downloader(Runner[None, DownloaderBase]):
                     )
                     needs_analysis = self.subtitles_enabled or needs_check
                     analysis_success = False
+                    analysis_attempted = False
 
                     if needs_analysis:
                         from program.services.media_analysis import (
@@ -218,6 +219,7 @@ class Downloader(Runner[None, DownloaderBase]):
                         )
 
                         if media_analysis_service.should_submit(item):
+                            analysis_attempted = True
                             analysis_success = media_analysis_service.run(item)
 
                             if analysis_success:
@@ -228,6 +230,19 @@ class Downloader(Runner[None, DownloaderBase]):
                                 logger.error(
                                     f"Failed to analyze media file for {item.log_string}"
                                 )
+
+                    # If track requirements are active but analysis failed, skip
+                    # this stream without blacklisting — the failure may be transient
+                    # (e.g. slow RD URL), so leave it available for the next attempt.
+                    if needs_check and analysis_attempted and not analysis_success:
+                        logger.debug(
+                            f"Stream {stream.infohash} skipped — media analysis failed, "
+                            f"cannot verify required tracks for {item.log_string}: "
+                            f"{stream.raw_title}"
+                        )
+                        item.filesystem_entries.clear()
+                        download_success = False
+                        continue
 
                     # If either requirement is active and the probe succeeded,
                     # reject this stream when a required track is absent.

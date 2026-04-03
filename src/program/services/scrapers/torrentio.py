@@ -1,10 +1,12 @@
 """Torrentio scraper module"""
 
+import urllib.parse
+
 from loguru import logger
 from pydantic import BaseModel, Field
 from requests import HTTPError
 
-from program.media.item import MediaItem
+from program.media.item import Episode, MediaItem, Season, Show
 from program.services.scrapers.base import ScraperService
 from program.settings import settings_manager
 from program.settings.models import TorrentioConfig
@@ -16,7 +18,7 @@ class TorrentioScrapeResponse(BaseModel):
 
     class Stream(BaseModel):
         title: str
-        info_hash: str = Field(alias="infoHash")
+        info_hash: str | None = Field(default=None, alias="infoHash")
 
     streams: list[Stream]
 
@@ -31,6 +33,7 @@ class Torrentio(ScraperService[TorrentioConfig]):
 
         self.settings = settings_manager.settings.scraping.torrentio
         self.timeout = self.settings.timeout or 15
+        self._kitsu_id_cache: dict[str, str | None] = {}
 
         self.session = SmartSession(
             rate_limits=(
@@ -55,6 +58,64 @@ class Torrentio(ScraperService[TorrentioConfig]):
 
         self._initialize()
 
+    def _get_kitsu_id(self, title: str, year: int | None) -> str | None:
+        """Query the Kitsu API to find the anime entry matching title (and optionally year).
+
+        Results are cached per (title, year) pair for the lifetime of the scraper instance.
+        Returns the Kitsu string ID, or None if the lookup fails or finds no match.
+        """
+        cache_key = f"{title}:{year}"
+        if cache_key in self._kitsu_id_cache:
+            return self._kitsu_id_cache[cache_key]
+
+        try:
+            url = (
+                f"https://kitsu.io/api/edge/anime"
+                f"?filter[text]={urllib.parse.quote(title)}&page[limit]=5"
+            )
+            response = self.session.get(
+                url, timeout=10, headers={"Accept": "application/vnd.api+json"}
+            )
+            if not response.ok:
+                logger.debug(f"Kitsu lookup failed for '{title}': HTTP {response.status_code}")
+                self._kitsu_id_cache[cache_key] = None
+                return None
+
+            entries = response.json().get("data", [])
+            if not entries:
+                logger.debug(f"Kitsu returned no results for '{title}'")
+                self._kitsu_id_cache[cache_key] = None
+                return None
+
+            # Prefer an entry whose startDate matches the target year
+            if year:
+                for entry in entries:
+                    start_date = entry.get("attributes", {}).get("startDate") or ""
+                    if start_date.startswith(str(year)):
+                        kitsu_id = entry["id"]
+                        logger.debug(f"Kitsu match (year={year}) for '{title}': {kitsu_id}")
+                        self._kitsu_id_cache[cache_key] = kitsu_id
+                        return kitsu_id
+
+            # Fall back to the first result
+            kitsu_id = entries[0]["id"]
+            logger.debug(f"Kitsu first-result match for '{title}': {kitsu_id}")
+            self._kitsu_id_cache[cache_key] = kitsu_id
+            return kitsu_id
+
+        except Exception as e:
+            logger.debug(f"Kitsu ID lookup exception for '{title}': {e}")
+            self._kitsu_id_cache[cache_key] = None
+            return None
+
+    def _build_filter(self) -> str:
+        """Return the filter string, appending the RD API key if configured and not already present."""
+        filter_str = self.settings.filter
+        rd = settings_manager.settings.downloaders.real_debrid
+        if rd.enabled and rd.api_key and "realdebrid=" not in filter_str:
+            filter_str = f"{filter_str}|realdebrid={rd.api_key}"
+        return filter_str
+
     def validate(self) -> bool:
         """Validate the Torrentio settings."""
 
@@ -66,7 +127,7 @@ class Torrentio(ScraperService[TorrentioConfig]):
             return False
 
         try:
-            url = f"{self.settings.url}/{self.settings.filter}/manifest.json"
+            url = f"{self.settings.url}/{self._build_filter()}/manifest.json"
 
             response = self.session.get(
                 url, timeout=10, headers=self.headers, proxies=self.proxies
@@ -105,8 +166,38 @@ class Torrentio(ScraperService[TorrentioConfig]):
         if not imdb_id:
             return {}
 
+        # For anime, use the Kitsu ID path which returns Nyaa/SubsPlease releases.
+        # The regular series/tt:IMDBID path returns only a handful of results for anime.
+        if item.is_anime:
+            show = item.top_parent if isinstance(item, (Season, Episode)) else item
+            # Determine the year of this particular season to pick the right Kitsu entry
+            season_year: int | None = None
+            if isinstance(item, Episode) and item.parent.aired_at:
+                season_year = item.parent.aired_at.year
+            elif isinstance(item, Season) and item.aired_at:
+                season_year = item.aired_at.year
+            elif hasattr(show, "aired_at") and show.aired_at:
+                season_year = show.aired_at.year
+
+            kitsu_id = self._get_kitsu_id(item.top_title, season_year)
+            if kitsu_id:
+                scrape_type = "anime"
+                imdb_id = f"kitsu:{kitsu_id}"
+                # Kitsu episode identifier is just ":EPISODE" (no season prefix)
+                if isinstance(item, Episode):
+                    identifier = f":{item.number}"
+                else:
+                    identifier = ":1"
+                logger.debug(
+                    f"Using Kitsu path for {item.log_string}: kitsu:{kitsu_id}{identifier or ''}"
+                )
+            else:
+                logger.debug(
+                    f"Kitsu lookup failed for {item.log_string}, falling back to IMDB path"
+                )
+
         url = (
-            f"{self.settings.url}/{self.settings.filter}/stream/{scrape_type}/{imdb_id}"
+            f"{self.settings.url}/{self._build_filter()}/stream/{scrape_type}/{imdb_id}"
         )
 
         if identifier:
