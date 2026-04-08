@@ -19,6 +19,24 @@ class TorrentioScrapeResponse(BaseModel):
     class Stream(BaseModel):
         title: str
         info_hash: str | None = Field(default=None, alias="infoHash")
+        url: str | None = None
+
+        def get_info_hash(self) -> str | None:
+            """Return infoHash directly, or extract it from a Torrentio resolve URL."""
+            if self.info_hash:
+                return self.info_hash
+            # RD-filtered streams have no infoHash but embed it in the resolve URL:
+            # /resolve/realdebrid/{key}/{infohash}/null/...
+            if self.url:
+                parts = self.url.rstrip("/").split("/")
+                try:
+                    rd_idx = parts.index("realdebrid")
+                    candidate = parts[rd_idx + 2]  # skip the RD API key
+                    if len(candidate) == 40 and all(c in "0123456789abcdef" for c in candidate):
+                        return candidate
+                except (ValueError, IndexError):
+                    pass
+            return None
 
     streams: list[Stream]
 
@@ -225,12 +243,13 @@ class Torrentio(ScraperService[TorrentioConfig]):
         torrents = dict[str, str]()
 
         for stream in data.streams:
-            if not stream.info_hash:
+            info_hash = stream.get_info_hash()
+            if not info_hash:
                 continue
 
             stream_title = stream.title.split("\n👤")[0]
             raw_title = stream_title.split("\n")[0]
-            torrents[stream.info_hash] = raw_title
+            torrents[info_hash] = raw_title
 
         if torrents:
             logger.log(
