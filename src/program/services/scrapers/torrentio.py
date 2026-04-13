@@ -6,7 +6,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 from requests import HTTPError
 
-from program.media.item import Episode, MediaItem, Season, Show
+from program.media.item import Episode, MediaItem, Movie, Season, Show
 from program.services.scrapers.base import ScraperService
 from program.settings import settings_manager
 from program.settings.models import TorrentioConfig
@@ -204,8 +204,10 @@ class Torrentio(ScraperService[TorrentioConfig]):
                 # Kitsu episode identifier is just ":EPISODE" (no season prefix)
                 if isinstance(item, Episode):
                     identifier = f":{item.number}"
-                else:
+                elif not isinstance(item, Movie):
+                    # Show or Season: use episode 1 as entry point
                     identifier = ":1"
+                # Movie: leave identifier as None (no episode suffix for anime movies)
                 logger.debug(
                     f"Using Kitsu path for {item.log_string}: kitsu:{kitsu_id}{identifier or ''}"
                 )
