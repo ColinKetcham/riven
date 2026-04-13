@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 from loguru import logger
 from RTN import ParsedData
@@ -203,6 +204,10 @@ class Downloader(Runner[None, DownloaderBase]):
 
                 # If stream succeeded on any service, we're done
                 if download_success:
+                    # Fetch subtitle files bundled in the torrent (before the
+                    # audio/subs check so they count toward has_english_subs).
+                    self._process_bundled_subtitles(item, download_result)
+
                     # Run media analysis when needed for subtitles or to verify
                     # original audio / English subtitle requirements.
                     needs_check = (
@@ -240,7 +245,7 @@ class Downloader(Runner[None, DownloaderBase]):
                             f"cannot verify required tracks for {item.log_string}: "
                             f"{stream.raw_title}"
                         )
-                        item.filesystem_entries.clear()
+                        self._flush_clear_filesystem_entries(item)
                         download_success = False
                         continue
 
@@ -261,7 +266,7 @@ class Downloader(Runner[None, DownloaderBase]):
                                 f"{stream.raw_title}"
                             )
                             item.blacklist_stream(stream)
-                            item.filesystem_entries.clear()
+                            self._flush_clear_filesystem_entries(item)
                             download_success = False
                             continue
 
@@ -794,6 +799,26 @@ class Downloader(Runner[None, DownloaderBase]):
         logger.warning(f"Manual download: no files matched for {item.log_string}")
         return None
 
+    @staticmethod
+    def _flush_clear_filesystem_entries(item: MediaItem) -> None:
+        """
+        Clear the item's filesystem_entries and immediately flush the session so
+        the delete-orphan cascade actually removes the rows from the DB.
+
+        Without the flush, orphaned MediaEntry rows persist across restarts and
+        cause _determine_state() to incorrectly return Downloaded, bypassing
+        all audio/subtitle checks.
+        """
+        from sqlalchemy.orm import object_session
+
+        item.filesystem_entries.clear()
+        session = object_session(item)
+        if session:
+            try:
+                session.flush()
+            except Exception as e:
+                logger.debug(f"Failed to flush filesystem_entries clear for {item.log_string}: {e}")
+
     def _needs_original_audio_check(self, item: MediaItem) -> bool:
         """True when we should verify original-language audio is in the file."""
         if not settings_manager.settings.scraping.require_original_audio:
@@ -845,13 +870,151 @@ class Downloader(Runner[None, DownloaderBase]):
         if self._needs_english_subs_check(item):
             try:
                 eng_alpha3 = normalize_language_to_alpha3("en")
+                # Check embedded subtitle tracks from ffprobe
                 sub_langs = {
                     normalize_language_to_alpha3(t.language)
                     for t in (metadata.subtitle_tracks if metadata else [])
                     if t.language
                 }
-                has_english_subs = eng_alpha3 in sub_langs
+                # Also accept bundled subtitle files that were fetched from the torrent
+                bundled_langs = {
+                    normalize_language_to_alpha3(s.language)
+                    for s in (item.subtitles or [])
+                    if s.language
+                }
+                has_english_subs = eng_alpha3 in (sub_langs | bundled_langs)
             except Exception:
                 pass  # conversion failed — treat as satisfied
 
         return has_original_audio, has_english_subs
+
+    @staticmethod
+    def _detect_subtitle_language(filename: str) -> str | None:
+        """
+        Attempt to extract a language code from a subtitle filename.
+
+        Handles patterns like:
+          video.en.srt, video.eng.ass, video.english.srt
+          [SubsPlease] Show [1080p][ABC].en.ass
+          subtitle_en.srt, subs_eng.ass
+
+        Returns an ISO 639-3 code (e.g. 'eng') or None if not detectable.
+        """
+        import os
+        import re
+        from program.services.post_processing.subtitles.providers.opensubtitles import (
+            normalize_language_to_alpha3,
+        )
+
+        stem = os.path.splitext(filename)[0].lower()
+
+        # Common explicit language suffixes before a subtitle extension
+        # e.g. "video.en", "video.eng", "video.english"
+        lang_suffix = re.search(
+            r"[._\-\s]"
+            r"(en|eng|english|ja|jpn|japanese|fr|fre|fra|french|"
+            r"de|ger|deu|german|es|spa|spanish|pt|por|portuguese|"
+            r"it|ita|italian|ru|rus|russian|ko|kor|korean|"
+            r"zh|chi|zho|chinese|ar|ara|arabic|pl|pol|polish|"
+            r"nl|nld|dutch|sv|swe|swedish|no|nor|norwegian|"
+            r"da|dan|danish|fi|fin|finnish|cs|cze|ces|czech|"
+            r"hu|hun|hungarian|ro|rum|ron|romanian|tr|tur|turkish)"
+            r"$",
+            stem,
+        )
+        if lang_suffix:
+            code = lang_suffix.group(1)
+            try:
+                return normalize_language_to_alpha3(code)
+            except Exception:
+                pass
+
+        return None
+
+    def _process_bundled_subtitles(
+        self, item: MediaItem, download_result: DownloadedTorrent
+    ) -> None:
+        """
+        Scan the torrent's file list for subtitle files (.srt/.ass/.sub/.ssa),
+        fetch their content from RealDebrid, and store them as SubtitleEntry
+        records so the VFS can serve them alongside the video.
+
+        Only runs when require_english_subs is enabled for non-English content,
+        but the records are created unconditionally if subtitle files are found —
+        the _check_audio_and_subs method will then accept them as proof of subs.
+        """
+        if not self._needs_english_subs_check(item):
+            return
+
+        subtitle_exts = {".srt", ".ass", ".sub", ".ssa"}
+        torrent_files = download_result.info.files  # dict[int, TorrentFile]
+
+        if not torrent_files:
+            return
+
+        from sqlalchemy.orm import object_session
+        from program.media.subtitle_entry import SubtitleEntry
+        from program.utils.request import SmartSession
+
+        session = object_session(item)
+        if not session:
+            return
+
+        media_entry = item.media_entry
+        if not media_entry or not media_entry.original_filename:
+            return
+
+        parent_filename = media_entry.original_filename
+        req_session = SmartSession()
+
+        for file_id, tf in torrent_files.items():
+            filename = tf.filename
+            ext = os.path.splitext(filename)[1].lower()
+
+            if ext not in subtitle_exts:
+                continue
+
+            if not tf.download_url:
+                logger.debug(f"Bundled subtitle {filename} has no download URL, skipping")
+                continue
+
+            language = self._detect_subtitle_language(filename)
+            if not language:
+                logger.debug(f"Could not detect language for bundled subtitle {filename}, skipping")
+                continue
+
+            # Skip if we already have a SubtitleEntry for this language
+            already_exists = any(
+                s.language == language for s in (item.subtitles or [])
+            )
+            if already_exists:
+                continue
+
+            try:
+                response = req_session.get(tf.download_url, timeout=15)
+                if not response.ok:
+                    logger.debug(f"Failed to fetch bundled subtitle {filename}: HTTP {response.status_code}")
+                    continue
+
+                content = response.text
+                fmt = ext.lstrip(".")  # 'srt', 'ass', 'sub', 'ssa'
+
+                entry = SubtitleEntry.create_subtitle_entry(
+                    language=language,
+                    parent_original_filename=parent_filename,
+                    content=content,
+                    subtitle_format=fmt,
+                    subtitle_file_size=len(response.content),
+                )
+                entry.media_item_id = item.id
+                entry.available_in_vfs = True
+
+                session.add(entry)
+                session.flush()
+
+                logger.debug(
+                    f"Stored bundled subtitle {filename} ({language}) for {item.log_string}"
+                )
+
+            except Exception as e:
+                logger.debug(f"Failed to fetch/store bundled subtitle {filename}: {e}")

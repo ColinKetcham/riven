@@ -238,6 +238,19 @@ class MediaItem(MappedAsDataclass, Base, kw_only=True):
 
         return (previous_state, new_state)
 
+    def _active_stream_is_blacklisted(self) -> bool:
+        """True if the current active_stream infohash is in blacklisted_streams.
+
+        Used by _determine_state() to avoid treating a rejected stream's leftover
+        filesystem_entry as a valid Downloaded state after a restart.
+        """
+        if not self.active_stream:
+            return False
+        return any(
+            s.infohash == self.active_stream.infohash
+            for s in self.blacklisted_streams
+        )
+
     def blacklist_active_stream(self) -> bool:
         """Blacklist the currently active stream for this item."""
 
@@ -400,7 +413,7 @@ class MediaItem(MappedAsDataclass, Base, kw_only=True):
 
         if self.last_state == States.Failed:
             return States.Failed
-        elif self.filesystem_entry:
+        elif self.filesystem_entry and not self._active_stream_is_blacklisted():
             return States.Downloaded
         elif self.is_scraped():
             return States.Scraped
