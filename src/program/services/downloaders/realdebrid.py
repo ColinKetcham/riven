@@ -347,20 +347,26 @@ class RealDebridDownloader(DownloaderBase):
 
         if info.status == "waiting_files_selection":
             video_exts = tuple(ext.lower() for ext in VALID_VIDEO_EXTENSIONS)
-            video_ids = list[int](
-                [
-                    file_id
-                    for file_id, meta in info.files.items()
-                    if meta.filename.lower().endswith(video_exts)
-                ]
-            )
+            subtitle_exts = (".srt", ".ass", ".sub", ".ssa")
+            video_ids = [
+                file_id
+                for file_id, meta in info.files.items()
+                if meta.filename.lower().endswith(video_exts)
+            ]
 
             if not video_ids:
                 return None, "no video files found to select", None
 
+            # Also select subtitle files so they get download URLs
+            subtitle_ids = [
+                file_id
+                for file_id, meta in info.files.items()
+                if meta.filename.lower().endswith(subtitle_exts)
+            ]
+
             # Select only video files if greedy is enabled
             if greedy:
-                self.select_files(torrent_id, video_ids)
+                self.select_files(torrent_id, video_ids + subtitle_ids)
             else:
                 # Return container without selecting - caller will handle specific selection
                 files = list[DebridFile]()

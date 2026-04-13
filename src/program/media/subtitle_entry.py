@@ -51,6 +51,11 @@ class SubtitleEntry(FilesystemEntry):
         sqlalchemy.String, nullable=True, index=True
     )
 
+    # File format/extension (e.g. 'srt', 'ass', 'sub') — used by VFS when naming the file
+    subtitle_format: Mapped[str] = mapped_column(
+        sqlalchemy.String, nullable=False, default="srt", server_default="srt"
+    )
+
     __mapper_args__ = {
         "polymorphic_identity": "subtitle",
     }
@@ -109,6 +114,7 @@ class SubtitleEntry(FilesystemEntry):
         video_file_size: int | None = None,
         opensubtitles_id: str | None = None,
         subtitle_file_size: int | None = None,
+        subtitle_format: str = "srt",
     ) -> "SubtitleEntry":
         """
         Create a SubtitleEntry for a virtual subtitle file in RivenVFS.
@@ -140,5 +146,6 @@ class SubtitleEntry(FilesystemEntry):
             file_hash=file_hash,
             video_file_size=video_file_size,
             opensubtitles_id=opensubtitles_id,
+            subtitle_format=subtitle_format,
             file_size=subtitle_file_size or 0,  # Set the base class file_size
         )

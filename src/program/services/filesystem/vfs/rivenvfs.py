@@ -1012,8 +1012,9 @@ class RivenVFS(pyfuse3.Operations):
                 directory = os.path.dirname(video_path)
                 filename = os.path.basename(video_path)
                 name_without_ext = os.path.splitext(filename)[0]
+                fmt = getattr(entry, "subtitle_format", None) or "srt"
                 subtitle_path = os.path.join(
-                    directory, f"{name_without_ext}.{language}.srt"
+                    directory, f"{name_without_ext}.{language}.{fmt}"
                 )
 
                 if self._register_clean_path(
